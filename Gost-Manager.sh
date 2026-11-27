@@ -65,7 +65,7 @@ readonly GOST_VERSION="2.12.0"
 # "bash <(curl ...)" or "curl ... | bash" the script is not a regular file and
 # cannot simply be copied to /usr/local/bin. Override with:
 #   GOST_MANAGER_SELF_URL=https://... bash Gost-Manager.sh
-SELF_URL="${GOST_MANAGER_SELF_URL:-https://raw.githubusercontent.com/behzadea12/Gost-Tunnel-Manager/main/Gost-Manager.sh}"
+SELF_URL="${GOST_MANAGER_SELF_URL:-https://raw.githubusercontent.com/jayni7878/gost-manager/main/Gost-Manager.sh}"
 
 # Password alphabet: everything accepted by URL userinfo and by the config
 # token, so no percent-encoding is needed anywhere (keeps systemd happy).
