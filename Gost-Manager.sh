@@ -1268,10 +1268,14 @@ build_client_args() { # -> prints one arg per line
     local -a args=("-L")
     local i port proto target
 
-    if [ "$P_MODE" = "proxy" ]; then
-        local auth=""
+    if [ "$P_MODE" = "proxy" ] || [ "${#FW_PORTS[@]}" -eq 0 ]; then
+        local auth="" bind="127.0.0.1"
         [ -n "${PROXY_AUTH:-}" ] && auth="${PROXY_AUTH}@"
-        printf '%s\n' "-L" "socks5://${auth}${PROXY_BIND-127.0.0.1}:${LOCAL_PROXY_PORT:-1080}"
+        # proxy profiles honour their bind scope; a tunnel with no forwarded port
+        # falls back to a local SOCKS5 (because "gost -F ..." alone dies with
+        # "invalid config")
+        [ "$P_MODE" = "proxy" ] && bind="${PROXY_BIND-127.0.0.1}"
+        printf '%s\n' "-L" "socks5://${auth}${bind}:${LOCAL_PROXY_PORT:-1080}"
     else
         for i in "${!FW_PORTS[@]}"; do
             port="${FW_PORTS[$i]}"; proto="${FW_PROTOS[$i]}"; target="${FW_TARGETS[$i]}"
@@ -1754,13 +1758,14 @@ collect_proxy_settings() {
 
 collect_forward_ports() {
     local ports_in
-    ask "Forward ports, comma separated (e.g. 443,2083,20022)" "443"
-    ports_in=$(clean_port_list "$ANSWER")
-    if [ -z "$ports_in" ]; then
-        print_warning "No ports given - only the tunnel will be created."
-        FORWARD_SPEC=""
-        return 0
-    fi
+    while true; do
+        ask "Forward ports, comma separated (e.g. 443,2083,20022)" "443"
+        ports_in=$(clean_port_list "$ANSWER")
+        [ -n "$ports_in" ] && break
+        # gost refuses to start without at least one listener ("invalid config"),
+        # so an empty list is not an option here.
+        print_warning "At least one valid port is required (1-65535)."
+    done
     FORWARD_SPEC=""
     local port proto_choice target
     local -a ports
@@ -1804,6 +1809,14 @@ collect_forward_ports() {
 finish_client_setup() {
     local svc
     svc=$(sanitize_service_name "gost-client-${P_ID}-${TUNNEL_PORT}")
+
+    # IMPORTANT: expand the forward spec into FW_PORTS/FW_PROTOS/FW_TARGETS
+    # before build_client_args, otherwise the generated unit has no -L and
+    # gost dies with "invalid config".
+    FW_PORTS=(); FW_PROTOS=(); FW_TARGETS=()
+    if [ "${P_MODE:-forward}" != "proxy" ] && [ -n "${FORWARD_SPEC:-}" ]; then
+        parse_forward_spec "$FORWARD_SPEC"
+    fi
 
     KCP_CFG_FILE=""
     if [[ "$P_SCHEME" == *+kcp* ]]; then
@@ -1860,6 +1873,8 @@ finish_client_setup() {
         "LOCAL_PROXY_PORT=${LOCAL_PROXY_PORT:-}" \
         "PROXY_BIND=${PROXY_BIND:-}" \
         "PROXY_AUTH=${PROXY_AUTH:-}" \
+        "TLS_VERIFY=${P_TLS_VERIFY}" \
+        "HOST_HEADER=${CLIENT_HOST_HEADER:-}" \
         "CREATED=$(date '+%Y-%m-%d %H:%M:%S')"
 
     log_msg "client tunnel created: ${svc} profile=${P_ID} port=${TUNNEL_PORT}"
@@ -1871,8 +1886,8 @@ finish_client_setup() {
     echo -e "${WHITE}Service:${NC}   ${svc}"
     echo -e "${WHITE}Profile:${NC}   ${P_LABEL}  (${P_SCHEME})"
     echo -e "${WHITE}Remote:${NC}    ${REMOTE_HOSTS[*]}:${TUNNEL_PORT}"
-    if [ "$P_MODE" = "proxy" ]; then
-        echo -e "${WHITE}SOCKS5:${NC}    ${PROXY_BIND-127.0.0.1}:${LOCAL_PROXY_PORT:-1080}  ${PROXY_AUTH:+auth: ${PROXY_AUTH}}"
+    if [ "$P_MODE" = "proxy" ] || [ -z "$FORWARD_SPEC" ]; then
+        echo -e "${WHITE}SOCKS5:${NC}    127.0.0.1:${LOCAL_PROXY_PORT:-1080}  ${DIM}(fallback: no forward port was set)${NC}"
     else
         parse_forward_spec "$FORWARD_SPEC"
         local i
@@ -2327,7 +2342,12 @@ edit_client_forwards() {
     local h
     IFS=',' read -ra __r <<<"$(state_get "$svc" HOSTS)"
     for h in "${__r[@]}"; do REMOTE_HOSTS+=("$h"); done
-    CLIENT_HOST_HEADER=""
+    FW_PORTS=(); FW_PROTOS=(); FW_TARGETS=()
+    if [ "${P_MODE:-forward}" != "proxy" ] && [ -n "${FORWARD_SPEC:-}" ]; then
+        parse_forward_spec "$FORWARD_SPEC"
+    fi
+    CLIENT_HOST_HEADER="$(state_get "$svc" HOST_HEADER)"
+    P_TLS_VERIFY="$(state_get "$svc" TLS_VERIFY false)"
     KCP_CFG_FILE=""
     if [[ "$P_SCHEME" == *+kcp* ]]; then
         KCP_CFG_FILE="${KCP_DIR}/${svc}.json"
